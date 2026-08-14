@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ポリリズム ドラム パターン マシン</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  .beat-dot {
+    transition: transform 0.05s, background 0.05s;
+  }
+  .beat-active {
+    background: #f59e0b !important;
+    transform: scale(1.3);
+    box-shadow: 0 0 12px #f59e0b;
+  }
+</style>
+</head>
+<body class="bg-gray-950 text-white min-h-screen">
+
+<div class="max-w-2xl mx-auto px-4 py-6">
+  <h1 class="text-3xl font-bold text-center text-amber-300 mb-2">ポリリズム ドラム パターン マシン</h1>
+  <p class="text-center text-gray-400 mb-6">3:2 / 4:3 / 5:4 / 7:4 のポリリズムを体験</p>
+
+  <!-- BPM & コントロール -->
+  <div class="bg-gray-800 rounded-2xl p-5 mb-4">
+    <div class="flex items-center gap-6 flex-wrap justify-center">
+      <div class="text-center">
+        <label class="text-xs text-gray-400 block mb-1" for="bpm">BPM</label>
+        <input type="range" id="bpm" min="40" max="200" step="1" value="90"
+          oninput="updateBpm()" class="w-32 accent-amber-400" aria-label="BPM">
+        <p class="text-lg font-bold text-amber-300 mt-1" id="bpm-val">90</p>
+      </div>
+      <div class="flex gap-3">
+        <button id="play-btn" onclick="togglePlay()"
+          class="px-8 py-3 bg-amber-500 hover:bg-amber-400 text-gray-900 font-bold rounded-xl text-lg shadow-lg transition"
+          aria-label="再生/停止">▶ 再生</button>
+        <button onclick="resetDrums()"
+          class="px-5 py-3 bg-gray-700 hover:bg-gray-600 rounded-xl font-semibold"
+          aria-label="リセット">リセット</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ポリリズム選択 -->
+  <div class="bg-gray-800 rounded-2xl p-5 mb-4">
+    <h2 class="font-bold text-amber-200 mb-3">ポリリズムを選択</h2>
+    <div class="flex flex-wrap gap-3 mb-4">
+      <button onclick="selectPolyrythm('3:2')" id="pr-3-2" class="px-5 py-2 rounded-xl bg-amber-500 text-gray-900 font-bold">3:2</button>
+      <button onclick="selectPolyrythm('4:3')" id="pr-4-3" class="px-5 py-2 rounded-xl bg-gray-700 hover:bg-gray-600 font-semibold">4:3</button>
+      <button onclick="selectPolyrythm('5:4')" id="pr-5-4" class="px-5 py-2 rounded-xl bg-gray-700 hover:bg-gray-600 font-semibold">5:4</button>
+      <button onclick="selectPolyrythm('7:4')" id="pr-7-4" class="px-5 py-2 rounded-xl bg-gray-700 hover:bg-gray-600 font-semibold">7:4</button>
+    </div>
+    <p id="pr-desc" class="text-sm text-gray-400">3拍対2拍の基本的なクロスリズム。ラテン音楽やアフリカン音楽の基礎。</p>
+  </div>
+
+  <!-- 円形アニメーション -->
+  <div class="bg-gray-800 rounded-2xl p-5 mb-4 flex justify-center">
+    <canvas id="circle-canvas" width="300" height="300" aria-label="ポリリズム円形ビジュアライザー"></canvas>
+  </div>
+
+  <!-- トラック表示 -->
+  <div class="bg-gray-800 rounded-2xl p-5">
+    <h2 class="font-bold text-amber-200 mb-4">トラック</h2>
+    <div id="tracks" class="space-y-4"></div>
+  </div>
+</div>
+
+<script>
+function escapeHtml(str) {
+  return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+let audioCtx = null;
+let isPlaying = false;
+let scheduler = null;
+let bpm = 90;
+let currentPR = '3:2';
+let tick = 0;
+let totalTicks = 0;
+
+const polyrhythms = {
+  '3:2': { top:3, bot:2, lcm:6, desc:'3拍対2拍の基本的なクロスリズム。ラテン音楽やアフリカン音楽の基礎。', topColor:'#f59e0b', botColor:'#34d399' },
+  '4:3': { top:4, bot:3, lcm:12, desc:'4拍対3拍。クラシック音楽のヘミオラや西アフリカのリズムで使用。', topColor:'#a78bfa', botColor:'#60a5fa' },
+  '5:4': { top:5, bot:4, lcm:20, desc:'5拍対4拍。モダンジャズやプログレッシブロックで多用される複雑なリズム。', topColor:'#f87171', botColor:'#fb923c' },
+  '7:4': { top:7, bot:4, lcm:28, desc:'7拍対4拍。最も複雑な基本ポリリズム。バルカン音楽・現代音楽で使用。', topColor:'#e879f9', botColor:'#38bdf8' }
+};
+
+const trackDefs = [
+  { name:'バスドラム', role:'bot', color:'#f59e0b', freq:80, type:'kick' },
+  { name:'スネア', role:'top', color:'#34d399', freq:200, type:'snare' },
+  { name:'ハイハット', role:'top', color:'#60a5fa', freq:800, type:'hihat' }
+];
+
+let trackProgress = [0, 0, 0]; // current beat index for each track
+
+function initAudio() {
+  if (audioCtx) return;
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+}
+
+function playKick(when) {
+  if (!audioCtx) return;
+  const o = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  o.frequency.setValueAtTime(150, when);
+  o.frequency.exponentialRampToValueAtTime(0.01, when + 0.5);
+  g.gain.setValueAtTime(1, when);
+  g.gain.exponentialRampToValueAtTime(0.01, when + 0.5);
+  o.connect(g); g.connect(audioCtx.destination);
+  o.start(when); o.stop(when + 0.5);
+}
+
+function playSnare(when) {
+  if (!audioCtx) return;
+  const noise = audioCtx.createBufferSource();
+  const buf = audioCtx.createBuffer(1, audioCtx.sampleRate * 0.2, audioCtx.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i=0;i<d.length;i++) d[i] = Math.random()*2-1;
+  noise.buffer = buf;
+  const g = audioCtx.createGain();
+  g.gain.setValueAtTime(0.5, when);
+  g.gain.exponentialRampToValueAtTime(0.01, when + 0.2);
+  const f = audioCtx.createBiquadFilter();
+  f.type = 'highpass'; f.frequency.value = 1000;
+  noise.connect(f); f.connect(g); g.connect(audioCtx.destination);
+  noise.start(when); noise.stop(when + 0.2);
+}
+
+function playHihat(when, open=false) {
+  if (!audioCtx) return;
+  const noise = audioCtx.createBufferSource();
+  const dur = open ? 0.4 : 0.05;
+  const buf = audioCtx.createBuffer(1, audioCtx.sampleRate * dur, audioCtx.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i=0;i<d.length;i++) d[i] = Math.random()*2-1;
+  noise.buffer = buf;
+  const g = audioCtx.createGain();
+  g.gain.setValueAtTime(0.3, when);
+  g.gain.exponentialRampToValueAtTime(0.01, when + dur);
+  const f = audioCtx.createBiquadFilter();
+  f.type = 'highpass'; f.frequency.value = 5000;
+  noise.connect(f); f.connect(g); g.connect(audioCtx.destination);
+  noise.start(when); noise.stop(when + dur);
+}
+
+function getIntervalMs() {
+  return (60 / bpm) * 1000 / 4; // 16th note base
+}
+
+function togglePlay() {
+  if (!audioCtx) initAudio();
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  isPlaying = !isPlaying;
+  const btn = document.getElementById('play-btn');
+  if (isPlaying) {
+    tick = 0;
+    totalTicks = 0;
+    btn.textContent = '⏹ 停止';
+    btn.className = 'px-8 py-3 bg-red-600 hover:bg-red-500 text-white font-bold rounded-xl text-lg shadow-lg transition';
+    scheduleNext();
+  } else {
+    clearTimeout(scheduler);
+    btn.textContent = '▶ 再生';
+    btn.className = 'px-8 py-3 bg-amber-500 hover:bg-amber-400 text-gray-900 font-bold rounded-xl text-lg shadow-lg transition';
+    resetVisuals();
+  }
+}
+
+function scheduleNext() {
+  if (!isPlaying) return;
+  const pr = polyrhythms[currentPR];
+  const lcm = pr.lcm;
+  const interval = getIntervalMs() / (lcm / 4); // subdivide by LCM
+
+  // Beat firing logic
+  const topStep = totalTicks % lcm;
+  const botStep = totalTicks % lcm;
+  const topFires = topStep % (lcm / pr.top) === 0;
+  const botFires = botStep % (lcm / pr.bot) === 0;
+
+  const now = audioCtx.currentTime;
+  if (topFires) { playSnare(now); playHihat(now); }
+  if (botFires) { playKick(now); }
+
+  // Update visuals
+  updateCircle(totalTicks, lcm, pr);
+  updateTracks(totalTicks, lcm, pr);
+
+  totalTicks = (totalTicks + 1) % lcm;
+  scheduler = setTimeout(scheduleNext, interval);
+}
+
+function updateBpm() {
+  bpm = parseInt(document.getElementById('bpm').value);
+  document.getElementById('bpm-val').textContent = bpm;
+}
+
+function selectPolyrythm(pr) {
+  currentPR = pr;
+  const ids = ['3:2','4:3','5:4','7:4'].map(p => 'pr-' + p.replace(':','-'));
+  ids.forEach(id => {
+    document.getElementById(id).className = 'px-5 py-2 rounded-xl bg-gray-700 hover:bg-gray-600 font-semibold';
+  });
+  document.getElementById('pr-' + pr.replace(':','-')).className = 'px-5 py-2 rounded-xl bg-amber-500 text-gray-900 font-bold';
+  document.getElementById('pr-desc').textContent = polyrhythms[pr].desc;
+  renderTracks();
+  totalTicks = 0;
+}
+
+function resetDrums() {
+  if (isPlaying) togglePlay();
+  totalTicks = 0;
+  renderTracks();
+  clearCanvas();
+}
+
+function clearCanvas() {
+  const canvas = document.getElementById('circle-canvas');
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  drawCircleBase();
+}
+
+function drawCircleBase() {
+  const canvas = document.getElementById('circle-canvas');
+  const ctx = canvas.getContext('2d');
+  const pr = polyrhythms[currentPR];
+  const cx = 150, cy = 150;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // Outer ring (top rhythm)
+  for (let i = 0; i < pr.top; i++) {
+    const angle = (i / pr.top) * 2 * Math.PI - Math.PI / 2;
+    const x = cx + 110 * Math.cos(angle);
+    const y = cy + 110 * Math.sin(angle);
+    ctx.beginPath();
+    ctx.arc(x, y, 12, 0, 2 * Math.PI);
+    ctx.fillStyle = '#374151';
+    ctx.fill();
+    ctx.strokeStyle = pr.topColor;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  // Inner ring (bot rhythm)
+  for (let i = 0; i < pr.bot; i++) {
+    const angle = (i / pr.bot) * 2 * Math.PI - Math.PI / 2;
+    const x = cx + 70 * Math.cos(angle);
+    const y = cy + 70 * Math.sin(angle);
+    ctx.beginPath();
+    ctx.arc(x, y, 10, 0, 2 * Math.PI);
+    ctx.fillStyle = '#374151';
+    ctx.fill();
+    ctx.strokeStyle = pr.botColor;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  // Labels
+  ctx.fillStyle = pr.topColor;
+  ctx.font = 'bold 14px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(currentPR.split(':')[0] + ' 拍', cx + 125, cy - 115);
+  ctx.fillStyle = pr.botColor;
+  ctx.fillText(currentPR.split(':')[1] + ' 拍', cx + 80, cy - 75);
+}
+
+function updateCircle(tick, lcm, pr) {
+  const canvas = document.getElementById('circle-canvas');
+  const ctx = canvas.getContext('2d');
+  const cx = 150, cy = 150;
+  drawCircleBase();
+
+  const topStep = tick % lcm;
+  const botStep = tick % lcm;
+  const topBeat = Math.floor(topStep / (lcm / pr.top));
+  const botBeat = Math.floor(botStep / (lcm / pr.bot));
+
+  // Highlight active top beat
+  const topAngle = (topBeat / pr.top) * 2 * Math.PI - Math.PI / 2;
+  ctx.beginPath();
+  ctx.arc(cx + 110 * Math.cos(topAngle), cy + 110 * Math.sin(topAngle), 12, 0, 2 * Math.PI);
+  ctx.fillStyle = pr.topColor;
+  ctx.fill();
+
+  // Highlight active bot beat
+  const botAngle = (botBeat / pr.bot) * 2 * Math.PI - Math.PI / 2;
+  ctx.beginPath();
+  ctx.arc(cx + 70 * Math.cos(botAngle), cy + 70 * Math.sin(botAngle), 10, 0, 2 * Math.PI);
+  ctx.fillStyle = pr.botColor;
+  ctx.fill();
+
+  // Rotation indicators
+  const rotTop = (tick / lcm) * 2 * Math.PI - Math.PI / 2;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.lineTo(cx + 100 * Math.cos(rotTop), cy + 100 * Math.sin(rotTop));
+  ctx.strokeStyle = 'rgba(245,158,11,0.3)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+}
+
+function updateTracks(tick, lcm, pr) {
+  const topStep = Math.floor(tick / (lcm / pr.top)) % pr.top;
+  const botStep = Math.floor(tick / (lcm / pr.bot)) % pr.bot;
+
+  for (let i = 0; i < pr.top; i++) {
+    const el = document.getElementById(`top-beat-${i}`);
+    if (el) el.className = 'beat-dot w-8 h-8 rounded-full border-2 ' +
+      (i === topStep ? 'beat-active' : 'bg-gray-700 border-emerald-500');
+  }
+  for (let i = 0; i < pr.bot; i++) {
+    const el = document.getElementById(`bot-beat-${i}`);
+    if (el) el.className = 'beat-dot w-8 h-8 rounded-full border-2 ' +
+      (i === botStep ? 'beat-active' : 'bg-gray-700 border-amber-500');
+  }
+}
+
+function renderTracks() {
+  const pr = polyrhythms[currentPR];
+  const el = document.getElementById('tracks');
+  el.innerHTML = `
+    <div>
+      <div class="flex items-center gap-3 mb-2">
+        <span class="text-sm font-bold w-20" style="color:${escapeHtml(pr.topColor)}">スネア / ハイハット（${escapeHtml(String(pr.top))}拍）</span>
+        <div class="flex gap-2 flex-wrap">
+          ${Array.from({length:pr.top}, (_,i) => `<div id="top-beat-${i}" class="beat-dot w-8 h-8 rounded-full border-2 bg-gray-700 border-emerald-500"></div>`).join('')}
+        </div>
+      </div>
+    </div>
+    <div>
+      <div class="flex items-center gap-3">
+        <span class="text-sm font-bold w-20" style="color:${escapeHtml(pr.botColor)}">バスドラム（${escapeHtml(String(pr.bot))}拍）</span>
+        <div class="flex gap-2 flex-wrap">
+          ${Array.from({length:pr.bot}, (_,i) => `<div id="bot-beat-${i}" class="beat-dot w-8 h-8 rounded-full border-2 bg-gray-700 border-amber-500"></div>`).join('')}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function resetVisuals() {
+  const pr = polyrhythms[currentPR];
+  for (let i=0;i<pr.top;i++) {
+    const el = document.getElementById('top-beat-'+i);
+    if (el) el.className = 'beat-dot w-8 h-8 rounded-full border-2 bg-gray-700 border-emerald-500';
+  }
+  for (let i=0;i<pr.bot;i++) {
+    const el = document.getElementById('bot-beat-'+i);
+    if (el) el.className = 'beat-dot w-8 h-8 rounded-full border-2 bg-gray-700 border-amber-500';
+  }
+}
+
+// Init
+renderTracks();
+drawCircleBase();
+</script>
+</body>
+</html>
